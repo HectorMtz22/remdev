@@ -47,6 +47,11 @@ class VideoEngine {
     private let retryDelays: [TimeInterval] = [2, 4, 6]
     private var hasRecreatedPlayer = false
 
+    /// What the app last asked for. Recovery paths restart the pipeline on
+    /// their own schedule and must not turn a paused wallpaper back on.
+    private var wantsPlayback = true
+    private var pendingRetry: DispatchWorkItem?
+
     init(url: URL, maxResolution: CGSize? = nil) {
         self.url = url
         self.maxResolution = maxResolution
@@ -55,7 +60,33 @@ class VideoEngine {
         startPlayback()
     }
 
+    /// Backstop: anything still holding the player (a layer, a pending
+    /// autorelease) would keep it decoding after the engine is gone.
+    deinit { tearDown() }
+
     private let maxResolution: CGSize?
+
+    // MARK: - Transport
+
+    /// Safe before the looper has attached an item: playback starts once it does.
+    func play() {
+        wantsPlayback = true
+        player.play()
+    }
+
+    func pause() {
+        wantsPlayback = false
+        player.pause()
+    }
+
+    /// The items currently cycled by the looper (empty in the manual-loop fallback).
+    var loopingItems: [AVPlayerItem] { looper?.loopingPlayerItems ?? [] }
+
+    /// The observers below listen to every AVPlayerItem in the process.
+    private func ownsItem(of notification: Notification) -> Bool {
+        guard let item = notification.object as? AVPlayerItem else { return false }
+        return loopingItems.contains(item) || player.items().contains(item)
+    }
 
     private func startPlayback() {
         let asset = AVURLAsset(url: url)
@@ -91,7 +122,7 @@ class VideoEngine {
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let self else { return }
+            guard let self, self.ownsItem(of: notification) else { return }
             let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             self.handlePlaybackError(error)
         }
@@ -101,14 +132,18 @@ class VideoEngine {
             forName: AVNotifications.playbackStalled,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
-            self?.handlePlaybackError(nil)
+        ) { [weak self] notification in
+            // Not progressing is expected while paused — nothing to recover.
+            guard let self, self.wantsPlayback, self.ownsItem(of: notification) else { return }
+            self.handlePlaybackError(nil)
         }
 
-        player.play()
+        if wantsPlayback { player.play() }
     }
 
     private func handlePlaybackError(_ error: Error?) {
+        // One failure often reports through several observers; retry once.
+        guard pendingRetry == nil else { return }
         guard retryCount < maxRetries else {
             // Exhausted retries — try manual seek-based loop as last resort
             fallbackToManualLoop()
@@ -118,8 +153,9 @@ class VideoEngine {
         let delay = retryDelays[retryCount]
         retryCount += 1
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        let retry = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            self.pendingRetry = nil
             guard FileManager.default.fileExists(atPath: self.url.path) else {
                 self.delegate?.videoEngineDidFailPermanently(self, error: error)
                 return
@@ -127,6 +163,8 @@ class VideoEngine {
             self.player.removeAllItems()
             self.startPlayback()
         }
+        pendingRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: retry)
     }
 
     private func fallbackToManualLoop() {
@@ -150,7 +188,7 @@ class VideoEngine {
         ) { [weak self] _ in
             guard let self else { return }
             self.player.seek(to: .zero)
-            self.player.play()
+            if self.wantsPlayback { self.player.play() }
         }
 
         // Watch for the manual loop itself failing — trigger full recreation
@@ -167,7 +205,7 @@ class VideoEngine {
         // Watchdog: if player stays paused unexpectedly for 5s, recreate
         startTimeControlWatchdog()
 
-        player.play()
+        if wantsPlayback { player.play() }
     }
 
     // MARK: - Experimental: Full Player Recreation
@@ -235,7 +273,8 @@ class VideoEngine {
             case .paused, .waitingToPlayAtSpecifiedRate:
                 if stallStart == nil { stallStart = Date() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.wantsPlayback,
+                          self.timeControlObservation != nil else { return }
                     guard let start = stallStart,
                           Date().timeIntervalSince(start) >= 8,
                           self.player.timeControlStatus != .playing else { return }
@@ -268,6 +307,9 @@ class VideoEngine {
     }
 
     func tearDown() {
+        wantsPlayback = false
+        pendingRetry?.cancel()
+        pendingRetry = nil
         cleanupObservers()
         looper?.disableLooping()
         looper = nil
