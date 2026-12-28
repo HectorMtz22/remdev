@@ -2,9 +2,15 @@ import Cocoa
 
 let supportDir = NSHomeDirectory() + "/Library/Application Support/LiveWallpaper"
 try? FileManager.default.createDirectory(atPath: supportDir, withIntermediateDirectories: true)
-guard let instanceLock = SingleInstanceLock(path: supportDir + "/instance.lock") else {
+let instanceLock = SingleInstanceLock.acquire(path: supportDir + "/instance.lock")
+switch instanceLock {
+case .acquired:
+    break
+case .heldByAnother:
     NSLog("LiveWallpaper is already running; exiting")
     exit(0)
+case .unavailable(let code):
+    NSLog("Instance lock unavailable (errno \(code)); continuing without it")
 }
 
 let app = NSApplication.shared

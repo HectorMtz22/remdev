@@ -18,20 +18,36 @@ final class ProcessSafetyTests: XCTestCase {
 
     // MARK: - SingleInstanceLock
 
-    func testSecondInstanceCannotAcquireLock() {
+    private func acquire(_ path: String) -> SingleInstanceLock? {
+        if case .acquired(let lock) = SingleInstanceLock.acquire(path: path) { return lock }
+        return nil
+    }
+
+    func testSecondInstanceIsToldLockIsHeld() {
         let path = dir.appendingPathComponent("lock").path
-        let first = SingleInstanceLock(path: path)
+        let first = acquire(path)
         XCTAssertNotNil(first)
-        XCTAssertNil(SingleInstanceLock(path: path))
+        guard case .heldByAnother = SingleInstanceLock.acquire(path: path) else {
+            return XCTAssertTrue(false, "expected heldByAnother")
+        }
         withExtendedLifetime(first) {}
     }
 
     func testLockIsAvailableAgainAfterHolderGoesAway() {
         let path = dir.appendingPathComponent("lock").path
-        var first = SingleInstanceLock(path: path)
+        var first = acquire(path)
         XCTAssertNotNil(first)
         first = nil
-        XCTAssertNotNil(SingleInstanceLock(path: path))
+        XCTAssertNotNil(acquire(path))
+    }
+
+    /// Must be distinguishable from "held", or the app could never start.
+    func testUnopenableLockFileIsNotReportedAsHeld() {
+        let path = dir.appendingPathComponent("missing/lock").path
+        guard case .unavailable(let code) = SingleInstanceLock.acquire(path: path) else {
+            return XCTAssertTrue(false, "expected unavailable")
+        }
+        XCTAssertEqual(code, ENOENT)
     }
 
     // MARK: - AerialSync
@@ -64,7 +80,63 @@ final class ProcessSafetyTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: target, encoding: .utf8), "original aerial")
     }
 
+    func testInstallReplacesTargetAndFailedInstallKeepsIt() {
+        let source = write("new", "source.mov")
+        let target = write("old", "target.mov")
+        try! AerialSync.install(source: source, target: target)
+        XCTAssertEqual(try String(contentsOfFile: target, encoding: .utf8), "new")
+        var threw = false
+        do { try AerialSync.install(source: dir.path + "/missing.mov", target: target) } catch { threw = true }
+        XCTAssertTrue(threw)
+        XCTAssertEqual(try String(contentsOfFile: target, encoding: .utf8), "new")
+    }
+
+    // MARK: - SaverInstaller
+
+    private func makeSaver(_ name: String, version: String) -> String {
+        let contents = dir.appendingPathComponent(name + "/Contents")
+        try! FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let plist = try! PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleVersion": version], format: .xml, options: 0)
+        try! plist.write(to: contents.appendingPathComponent("Info.plist"))
+        return dir.appendingPathComponent(name).path
+    }
+
+    func testSaverIsInstalledWhenMissingOrOlder() {
+        let bundled = makeSaver("bundled.saver", version: "10")
+        XCTAssertTrue(SaverInstaller.needsInstall(bundled: bundled, installed: dir.path + "/none.saver"))
+        XCTAssertTrue(SaverInstaller.needsInstall(bundled: bundled, installed: makeSaver("a.saver", version: "9.0")))
+        XCTAssertFalse(SaverInstaller.needsInstall(bundled: bundled, installed: makeSaver("b.saver", version: "10")))
+        XCTAssertFalse(SaverInstaller.needsInstall(bundled: bundled, installed: makeSaver("c.saver", version: "11")))
+    }
+
+    func testInstallingSaverReplacesTheOldBundle() {
+        let bundled = makeSaver("bundled.saver", version: "2")
+        let installed = makeSaver("installed.saver", version: "1.0")
+        try! SaverInstaller.install(bundled: bundled, to: installed)
+        let plist = "/Contents/Info.plist"
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: installed + plist)),
+                       try Data(contentsOf: URL(fileURLWithPath: bundled + plist)))
+    }
+
     // MARK: - ParentBoundProcess
+
+    func testChildIgnoringTermIsForceKilled() {
+        let pidFile = dir.appendingPathComponent("pid").path
+        let child = ParentBoundProcess(
+            executable: "/bin/sh",
+            arguments: ["-c", "trap '' TERM; echo $$ > '\(pidFile)'; exec sleep 30"]
+        )
+        try! child.run()
+        Thread.sleep(forTimeInterval: 0.5)
+        let pid = pid_t(try! String(contentsOfFile: pidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines))!
+        child.closeParentEnd()
+        Thread.sleep(forTimeInterval: 6)
+        let gone = kill(pid, 0) == -1
+        XCTAssertTrue(gone)
+        if !gone { kill(pid, SIGKILL) }
+    }
 
     func testChildIsKilledWhenParentEndOfPipeCloses() {
         // `exec` keeps the PID the script reports.

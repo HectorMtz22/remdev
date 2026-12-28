@@ -4,6 +4,7 @@ import Foundation
 /// child keeps running after the app crashes (an orphaned 4K ffmpeg encode);
 /// here a small shell supervisor holds the read end of a pipe and kills the
 /// child when the write end closes, which the kernel does however we exit.
+/// A child that ignores the polite TERM is force-killed 5s later.
 final class ParentBoundProcess {
     private let process = Process()
     private let pipe = Pipe()
@@ -12,7 +13,7 @@ final class ParentBoundProcess {
     exec 3<&0
     "$@" </dev/null 3<&- &
     child=$!
-    { read -r _ <&3; kill "$child" 2>/dev/null; } &
+    { read -r _ <&3; kill "$child"; sleep 5; kill -9 "$child"; } 2>/dev/null &
     watcher=$!
     exec 3<&-
     wait "$child"

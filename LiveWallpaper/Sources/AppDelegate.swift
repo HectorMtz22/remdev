@@ -87,7 +87,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Restore last video
         if let path = defaults.string(forKey: videoPathKey),
            FileManager.default.fileExists(atPath: path) {
-            setVideo(url: URL(fileURLWithPath: path))
+            let url = URL(fileURLWithPath: path)
+            setVideo(url: url)
+            if defaults.bool(forKey: screensaverKey), saverNeedsUpgrade() {
+                updateScreensaver(videoURL: url)
+            }
         }
 
         // Watch for display changes
@@ -543,13 +547,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Screen Saver Integration
 
+    /// An older copy of our saver is installed than the one we ship.
+    private func saverNeedsUpgrade() -> Bool {
+        let installed = NSHomeDirectory() + "/Library/Screen Savers/LiveLockscreen.saver"
+        guard FileManager.default.fileExists(atPath: installed),
+              let bundled = Bundle.main.path(forResource: "LiveLockscreen", ofType: "saver")
+        else { return false }
+        return SaverInstaller.needsInstall(bundled: bundled, installed: installed)
+    }
+
     private func updateScreensaver(videoURL: URL) {
         let fm = FileManager.default
         let saverDest = NSHomeDirectory() + "/Library/Screen Savers/LiveLockscreen.saver"
         let resourcesPath = saverDest + "/Contents/Resources"
 
-        if !fm.fileExists(atPath: saverDest) {
-            guard let bundledSaver = Bundle.main.path(forResource: "LiveLockscreen", ofType: "saver") else {
+        let bundledSaver = Bundle.main.path(forResource: "LiveLockscreen", ofType: "saver")
+        if !fm.fileExists(atPath: saverDest) || saverNeedsUpgrade() {
+            guard let bundledSaver else {
                 showAlert(
                     title: "Screen Saver Not Available",
                     message: "LiveLockscreen.saver was not found in the app bundle. Rebuild the app."
@@ -557,7 +571,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             do {
-                try fm.copyItem(atPath: bundledSaver, toPath: saverDest)
+                try SaverInstaller.install(bundled: bundledSaver, to: saverDest)
             } catch {
                 showAlert(
                     title: "Installation Failed",
@@ -685,7 +699,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             isConvertingLockscreen = true
             lockscreenItem.title = "Lock Screen: Converting..."
 
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, aerialQueue] in
                 let tmpFile = NSTemporaryDirectory() + "aerial-\(UUID().uuidString).mov"
 
                 // Dies with the app, so a crash can't leave an encode running
@@ -715,11 +729,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     try FileManager.default.createDirectory(
                         atPath: cacheDir, withIntermediateDirectories: true)
                     let cachePath = cacheDir + "/lockscreen-aerial.mov"
-                    try? FileManager.default.removeItem(atPath: cachePath)
-                    try FileManager.default.moveItem(atPath: tmpFile, toPath: cachePath)
-
-                    try? FileManager.default.removeItem(atPath: targetFile)
-                    try FileManager.default.copyItem(atPath: cachePath, toPath: targetFile)
+                    // Same queue as the wake/unlock re-apply, which writes these files too
+                    try aerialQueue.sync {
+                        try AerialSync.install(source: tmpFile, target: cachePath)
+                        try AerialSync.install(source: cachePath, target: targetFile)
+                    }
+                    try? FileManager.default.removeItem(atPath: tmpFile)
                     Self.restartWallpaperAgent()
 
                     DispatchQueue.main.async {
@@ -750,11 +765,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 do {
                     try FileManager.default.createDirectory(
                         atPath: cacheDir, withIntermediateDirectories: true)
-                    try? FileManager.default.removeItem(atPath: cachePath)
-                    try FileManager.default.copyItem(atPath: inputPath, toPath: cachePath)
-
-                    try? FileManager.default.removeItem(atPath: targetFile)
-                    try FileManager.default.copyItem(atPath: cachePath, toPath: targetFile)
+                    try AerialSync.install(source: inputPath, target: cachePath)
+                    try AerialSync.install(source: cachePath, target: targetFile)
 
                     Self.restartWallpaperAgent()
 
