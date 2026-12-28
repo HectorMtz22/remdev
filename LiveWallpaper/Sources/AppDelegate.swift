@@ -90,7 +90,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             let url = URL(fileURLWithPath: path)
             setVideo(url: url)
             if defaults.bool(forKey: screensaverKey), saverNeedsUpgrade() {
-                updateScreensaver(videoURL: url)
+                updateScreensaver(videoURL: url, isLaunchUpgrade: true)
             }
         }
 
@@ -562,14 +562,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return SaverInstaller.needsInstall(bundled: bundled, installed: Self.installedSaverPath)
     }
 
-    private func updateScreensaver(videoURL: URL) {
+    /// Installs our saver with `videoURL` and selects it as the screen saver.
+    /// A launch upgrade only refreshes the installed copy: the user didn't ask
+    /// for anything, so it must neither override a saver they have since
+    /// picked nor block startup with a modal alert.
+    private func updateScreensaver(videoURL: URL, isLaunchUpgrade: Bool = false) {
+        func report(title: String, message: String) {
+            if isLaunchUpgrade {
+                NSLog("Screen saver upgrade: \(title): \(message)")
+            } else {
+                showAlert(title: title, message: message)
+            }
+        }
+
         let fm = FileManager.default
         let saverDest = Self.installedSaverPath
         let resourcesPath = saverDest + "/Contents/Resources"
 
         if !fm.fileExists(atPath: saverDest) || saverNeedsUpgrade() {
             guard let bundledSaver = Self.bundledSaverPath else {
-                showAlert(
+                report(
                     title: "Screen Saver Not Available",
                     message: "LiveLockscreen.saver was not found in the app bundle. Rebuild the app."
                 )
@@ -578,7 +590,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 try SaverInstaller.install(bundled: bundledSaver, to: saverDest)
             } catch {
-                showAlert(
+                report(
                     title: "Installation Failed",
                     message: "Could not install screen saver: \(error.localizedDescription)"
                 )
@@ -593,7 +605,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             try fm.copyItem(at: videoURL, to: URL(fileURLWithPath: dest))
         } catch {
-            showAlert(
+            report(
                 title: "Video Copy Failed",
                 message: error.localizedDescription
             )
@@ -606,6 +618,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             signProcess.arguments = ["--force", "--deep", "--sign", "-", saverDest]
             try? signProcess.run()
             signProcess.waitUntilExit()
+
+            guard !isLaunchUpgrade else { return }
 
             let setProcess = Process()
             setProcess.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
