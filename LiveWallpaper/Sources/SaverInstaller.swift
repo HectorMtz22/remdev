@@ -11,20 +11,19 @@ enum SaverInstaller {
         return old.compare(new, options: .numeric) == .orderedAscending
     }
 
-    /// Copies beside the destination first: a failed copy keeps the old saver.
+    /// Copies beside the destination, then swaps atomically: at every moment
+    /// either the old or the new saver is installed. (Plain rename can't
+    /// replace a non-empty directory.)
     static func install(bundled: String, to destination: String) throws {
         let fm = FileManager.default
         let staging = destination + ".livewallpaper-tmp"
         try? fm.removeItem(atPath: staging)
-        do {
-            try fm.copyItem(atPath: bundled, toPath: staging)
-            if fm.fileExists(atPath: destination) {
-                try fm.removeItem(atPath: destination)
-            }
-            try fm.moveItem(atPath: staging, toPath: destination)
-        } catch {
-            try? fm.removeItem(atPath: staging)
-            throw error
+        // After a swap this is the old bundle
+        defer { try? fm.removeItem(atPath: staging) }
+        try fm.copyItem(atPath: bundled, toPath: staging)
+        let flags = fm.fileExists(atPath: destination) ? RENAME_SWAP : RENAME_EXCL
+        guard renamex_np(staging, destination, UInt32(flags)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
 

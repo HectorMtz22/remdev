@@ -2,8 +2,8 @@ import Cocoa
 
 let supportDir = NSHomeDirectory() + "/Library/Application Support/LiveWallpaper"
 try? FileManager.default.createDirectory(atPath: supportDir, withIntermediateDirectories: true)
-let instanceLock = SingleInstanceLock.acquire(path: supportDir + "/instance.lock")
-switch instanceLock {
+let lockOutcome = SingleInstanceLock.acquire(path: supportDir + "/instance.lock")
+switch lockOutcome {
 case .acquired:
     break
 case .heldByAnother:
@@ -20,6 +20,7 @@ app.delegate = delegate
 // withExtendedLifetime prevents -O from releasing the delegate early.
 // NSApplication.delegate is weak, so without this the optimizer can free
 // the AppDelegate after assignment, leaving autoreleased objects dangling.
-withExtendedLifetime((delegate, instanceLock)) {
+// lockOutcome owns the lock: releasing it would let a second copy start.
+withExtendedLifetime((delegate, lockOutcome)) {
     app.run()
 }

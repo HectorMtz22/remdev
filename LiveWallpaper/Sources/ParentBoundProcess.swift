@@ -32,7 +32,7 @@ final class ParentBoundProcess {
 
     func run() throws { try process.run() }
 
-    /// Ends the child early; process death has the same effect.
+    /// Test hook: does what the kernel does when the app dies. Kills the child.
     func closeParentEnd() { try? pipe.fileHandleForWriting.close() }
 
     func waitForExit() -> Int32 {

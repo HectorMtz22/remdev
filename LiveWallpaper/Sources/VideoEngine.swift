@@ -202,7 +202,7 @@ class VideoEngine {
             self.recreatePlayer(error)
         }
 
-        // Watchdog: if player stays paused unexpectedly for 5s, recreate
+        // Watchdog: if player stays paused unexpectedly for 8s, recreate
         startTimeControlWatchdog()
 
         if wantsPlayback { player.play() }
@@ -273,6 +273,7 @@ class VideoEngine {
             case .paused, .waitingToPlayAtSpecifiedRate:
                 if stallStart == nil { stallStart = Date() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                    // nil observation: torn down since this was scheduled
                     guard let self, self.wantsPlayback,
                           self.timeControlObservation != nil else { return }
                     guard let start = stallStart,

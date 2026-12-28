@@ -547,23 +547,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Screen Saver Integration
 
+    private static let installedSaverPath = NSHomeDirectory()
+        + "/Library/Screen Savers/LiveLockscreen.saver"
+
+    private static var bundledSaverPath: String? {
+        Bundle.main.path(forResource: "LiveLockscreen", ofType: "saver")
+    }
+
     /// An older copy of our saver is installed than the one we ship.
     private func saverNeedsUpgrade() -> Bool {
-        let installed = NSHomeDirectory() + "/Library/Screen Savers/LiveLockscreen.saver"
-        guard FileManager.default.fileExists(atPath: installed),
-              let bundled = Bundle.main.path(forResource: "LiveLockscreen", ofType: "saver")
+        guard FileManager.default.fileExists(atPath: Self.installedSaverPath),
+              let bundled = Self.bundledSaverPath
         else { return false }
-        return SaverInstaller.needsInstall(bundled: bundled, installed: installed)
+        return SaverInstaller.needsInstall(bundled: bundled, installed: Self.installedSaverPath)
     }
 
     private func updateScreensaver(videoURL: URL) {
         let fm = FileManager.default
-        let saverDest = NSHomeDirectory() + "/Library/Screen Savers/LiveLockscreen.saver"
+        let saverDest = Self.installedSaverPath
         let resourcesPath = saverDest + "/Contents/Resources"
 
-        let bundledSaver = Bundle.main.path(forResource: "LiveLockscreen", ofType: "saver")
         if !fm.fileExists(atPath: saverDest) || saverNeedsUpgrade() {
-            guard let bundledSaver else {
+            guard let bundledSaver = Self.bundledSaverPath else {
                 showAlert(
                     title: "Screen Saver Not Available",
                     message: "LiveLockscreen.saver was not found in the app bundle. Rebuild the app."

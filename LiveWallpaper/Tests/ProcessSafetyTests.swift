@@ -119,6 +119,29 @@ final class ProcessSafetyTests: XCTestCase {
                        try Data(contentsOf: URL(fileURLWithPath: bundled + plist)))
     }
 
+    /// Deleting the old bundle must not be a step the upgrade depends on.
+    func testSaverUpgradeSurvivesUndeletableOldBundle() {
+        let bundled = makeSaver("bundled.saver", version: "2")
+        let installed = makeSaver("installed.saver", version: "1.0")
+        let fm = FileManager.default
+        try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: installed + "/Contents")
+        defer {
+            for path in [installed, installed + ".livewallpaper-tmp"] {
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path + "/Contents")
+            }
+        }
+        try? SaverInstaller.install(bundled: bundled, to: installed)
+        XCTAssertFalse(SaverInstaller.needsInstall(bundled: bundled, installed: installed))
+    }
+
+    func testFreshSaverInstallLeavesNoStagingCopy() {
+        let bundled = makeSaver("bundled.saver", version: "2")
+        let destination = dir.path + "/fresh.saver"
+        try! SaverInstaller.install(bundled: bundled, to: destination)
+        XCTAssertFalse(SaverInstaller.needsInstall(bundled: bundled, installed: destination))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination + ".livewallpaper-tmp"))
+    }
+
     // MARK: - ParentBoundProcess
 
     func testChildIgnoringTermIsForceKilled() {
