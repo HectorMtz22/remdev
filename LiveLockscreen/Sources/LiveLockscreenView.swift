@@ -18,15 +18,14 @@ class LiveLockscreenView: ScreenSaverView {
         // Since macOS 14 the legacyScreenSaver host often never calls
         // stopAnimation() on dismissal and keeps the view alive, so every
         // activation left another player decoding in the background.
-        if !isPreview {
-            DistributedNotificationCenter.default().addObserver(
-                self,
-                selector: #selector(screenSaverWillStop),
-                name: NSNotification.Name("com.apple.screensaver.willstop"),
-                object: nil,
-                suspensionBehavior: .deliverImmediately
-            )
-        }
+        // Not conditional on isPreview: hosts have misreported it.
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(screenSaverWillStop),
+            name: NSNotification.Name("com.apple.screensaver.willstop"),
+            object: nil,
+            suspensionBehavior: .deliverImmediately
+        )
     }
 
     deinit {
