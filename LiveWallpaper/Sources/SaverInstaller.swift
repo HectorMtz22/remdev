@@ -16,14 +16,28 @@ enum SaverInstaller {
     /// replace a non-empty directory.)
     static func install(bundled: String, to destination: String) throws {
         let fm = FileManager.default
-        let staging = destination + ".livewallpaper-tmp"
-        try? fm.removeItem(atPath: staging)
+        let stagingPrefix = destination + ".livewallpaper-"
+        removeLeftovers(prefix: stagingPrefix)
+        // Unique: a leftover that can't be deleted must not block upgrades
+        let staging = stagingPrefix + UUID().uuidString
         // After a swap this is the old bundle
         defer { try? fm.removeItem(atPath: staging) }
         try fm.copyItem(atPath: bundled, toPath: staging)
         let flags = fm.fileExists(atPath: destination) ? RENAME_SWAP : RENAME_EXCL
         guard renamex_np(staging, destination, UInt32(flags)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    /// Best effort: staging copies from interrupted runs, old bundles that
+    /// couldn't be deleted after a swap.
+    private static func removeLeftovers(prefix: String) {
+        let fm = FileManager.default
+        let parent = (prefix as NSString).deletingLastPathComponent
+        let namePrefix = (prefix as NSString).lastPathComponent
+        for name in (try? fm.contentsOfDirectory(atPath: parent)) ?? []
+        where name.hasPrefix(namePrefix) {
+            try? fm.removeItem(atPath: parent + "/" + name)
         }
     }
 

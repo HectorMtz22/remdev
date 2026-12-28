@@ -119,27 +119,37 @@ final class ProcessSafetyTests: XCTestCase {
                        try Data(contentsOf: URL(fileURLWithPath: bundled + plist)))
     }
 
-    /// Deleting the old bundle must not be a step the upgrade depends on.
-    func testSaverUpgradeSurvivesUndeletableOldBundle() {
-        let bundled = makeSaver("bundled.saver", version: "2")
+    private func stagingLeftovers() -> [String] {
+        try! FileManager.default.contentsOfDirectory(atPath: dir.path)
+            .filter { $0.contains(".livewallpaper-") }
+    }
+
+    /// Deleting the old bundle must not be a step any upgrade depends on:
+    /// neither this one, nor the next one that finds it left behind.
+    func testSaverUpgradesSurviveUndeletableOldBundle() {
         let installed = makeSaver("installed.saver", version: "1.0")
         let fm = FileManager.default
         try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: installed + "/Contents")
         defer {
-            for path in [installed, installed + ".livewallpaper-tmp"] {
-                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path + "/Contents")
+            for name in stagingLeftovers() + ["installed.saver"] {
+                try? fm.setAttributes([.posixPermissions: 0o755],
+                                      ofItemAtPath: dir.path + "/\(name)/Contents")
             }
         }
-        try? SaverInstaller.install(bundled: bundled, to: installed)
-        XCTAssertFalse(SaverInstaller.needsInstall(bundled: bundled, installed: installed))
+        for version in ["2", "3"] {
+            let bundled = makeSaver("bundled-\(version).saver", version: version)
+            try? SaverInstaller.install(bundled: bundled, to: installed)
+            XCTAssertFalse(SaverInstaller.needsInstall(bundled: bundled, installed: installed))
+        }
     }
 
-    func testFreshSaverInstallLeavesNoStagingCopy() {
+    func testSaverInstallRemovesStagingIncludingFromInterruptedRuns() {
         let bundled = makeSaver("bundled.saver", version: "2")
         let destination = dir.path + "/fresh.saver"
+        _ = makeSaver("fresh.saver.livewallpaper-interrupted", version: "1")
         try! SaverInstaller.install(bundled: bundled, to: destination)
         XCTAssertFalse(SaverInstaller.needsInstall(bundled: bundled, installed: destination))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: destination + ".livewallpaper-tmp"))
+        XCTAssertEqual(stagingLeftovers(), [])
     }
 
     // MARK: - ParentBoundProcess

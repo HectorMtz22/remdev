@@ -142,7 +142,8 @@ class VideoEngine {
     }
 
     private func handlePlaybackError(_ error: Error?) {
-        // One failure often reports through several observers; retry once.
+        // One failure often reports through several observers; coalesce
+        // them into a single pending retry.
         guard pendingRetry == nil else { return }
         guard retryCount < maxRetries else {
             // Exhausted retries — try manual seek-based loop as last resort
