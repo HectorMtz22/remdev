@@ -58,7 +58,8 @@ macOS aerial wallpaper. Before you turn it on, choose an aerial in
 > This changes files that macOS manages, so a system update may undo it or break
 > it. The original is saved next to the aerial as `<id>.mov.bak` in
 > `~/Library/Application Support/com.apple.wallpaper/aerials/videos`. To restore
-> it, copy the saved backup over the `.mov` file (turn **Also Set as Lock Screen** off first so the app leaves it alone).
+> it, first turn **Also Set as Lock Screen** off so the app leaves it alone,
+> then copy the saved backup over the `.mov` file.
 
 If the video doesn't play on the lock screen, try **Convert to Aerial Format
 (ffmpeg)**, which is experimental. After turning it on, turn **Also Set as Lock
