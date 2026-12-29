@@ -32,7 +32,7 @@ no third-party libraries.
 - Xcode Command Line Tools (`xcode-select --install`)
 - Optional: [ffmpeg](https://ffmpeg.org) (`brew install ffmpeg`), for converting
   videos to the aerial format. `replace-wallpaper.sh` requires it.
-- Optional: Xcode, for running the tests
+- Optional: Xcode, for running the tests (see [How it works](#how-it-works))
 
 ## Install
 
