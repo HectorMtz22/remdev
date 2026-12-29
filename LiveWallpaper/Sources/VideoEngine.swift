@@ -179,6 +179,10 @@ class VideoEngine {
             item.preferredMaximumResolution = res
         }
         player.removeAllItems()
+        // A queue player drops finished items by default, leaving the seek
+        // below nothing to restart. Never undone: this player only leaves the
+        // fallback by being replaced.
+        player.actionAtItemEnd = .none
         player.insert(item, after: nil)
         observeBufferReset()
 
@@ -272,6 +276,12 @@ class VideoEngine {
             guard let self else { return }
             switch player.timeControlStatus {
             case .paused, .waitingToPlayAtSpecifiedRate:
+                // A requested pause isn't a stall; also voids checks already
+                // armed, so they can't fire right after a resume.
+                guard self.wantsPlayback else {
+                    stallStart = nil
+                    return
+                }
                 if stallStart == nil { stallStart = Date() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
                     // nil observation: torn down since this was scheduled

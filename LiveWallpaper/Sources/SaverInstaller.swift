@@ -6,6 +6,8 @@ import Foundation
 enum SaverInstaller {
     static func needsInstall(bundled: String, installed: String) -> Bool {
         guard FileManager.default.fileExists(atPath: installed) else { return true }
+        // Unreadable bundled copy: don't replace a saver with a suspect one.
+        // Unreadable installed copy: it's damaged, so replace it.
         guard let new = version(of: bundled) else { return false }
         guard let old = version(of: installed) else { return true }
         return old.compare(new, options: .numeric) == .orderedAscending

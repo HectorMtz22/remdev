@@ -93,6 +93,43 @@ final class VideoEngineTests: XCTestCase {
         engine.tearDown()
     }
 
+    /// Exhausts the three looper retries (2 + 4 + 6s), as repeated errors would.
+    private func engineInManualLoopFallback() -> VideoEngine {
+        let engine = startedEngine()
+        for delay: TimeInterval in [2, 4, 6] {
+            postStall(for: engine.player.currentItem!)
+            spin(delay + 0.7)
+        }
+        postStall(for: engine.player.currentItem!)
+        spin(0.5)
+        XCTAssertTrue(engine.loopingItems.isEmpty, "expected the fallback, not the looper")
+        return engine
+    }
+
+    func testManualLoopFallbackRestartsTheClipWhenItEnds() {
+        let engine = engineInManualLoopFallback()
+        let item = engine.player.currentItem
+        XCTAssertNotNil(item)
+        spin(3) // the clip lasts 2s
+        XCTAssertTrue(engine.player.currentItem === item)
+        XCTAssertEqual(engine.player.timeControlStatus, .playing)
+        engine.tearDown()
+    }
+
+    func testResumeAfterLongPauseIsNotMistakenForAStall() {
+        let engine = engineInManualLoopFallback()
+        let player = engine.player
+        engine.pause()
+        // Block the main queue so a check armed by the pause is overdue, and
+        // empty the queue so the player can't start instantly on resume.
+        Thread.sleep(forTimeInterval: 8.5)
+        player.removeAllItems()
+        engine.play()
+        spin(0.5)
+        XCTAssertTrue(engine.player === player)
+        engine.tearDown()
+    }
+
     private static func makeClip() -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("VideoEngineTests-\(UUID().uuidString).mov")

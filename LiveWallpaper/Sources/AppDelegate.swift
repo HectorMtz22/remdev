@@ -1046,10 +1046,9 @@ extension AppDelegate: PlaybackCoordinatorDelegate {
                 isCurrentItemFailed: engine?.player.currentItem?.status == .failed,
                 hasVideoURL: currentVideoURL != nil
             ) {
-            case .play:
-                engine!.play()
-            case .waitForItem:
-                // Records the intent; playback starts when the item attaches
+            case .play, .waitForItem:
+                // Without an item yet this records the intent; playback
+                // starts when the item attaches
                 engine!.play()
             case .noAction:
                 break
