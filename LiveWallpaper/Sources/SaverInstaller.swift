@@ -13,10 +13,66 @@ enum SaverInstaller {
         return old.compare(new, options: .numeric) == .orderedAscending
     }
 
-    /// Copies beside the destination, then swaps atomically: at every moment
-    /// either the old or the new saver is installed. (Plain rename can't
-    /// replace a non-empty directory.)
-    static func install(bundled: String, to destination: String) throws {
+    /// Makes the installed saver play `video`, moving it to the bundled version
+    /// if that is newer. The new copy is complete and signed before it replaces
+    /// the installed one, so any failure leaves the working saver in place.
+    static func update(bundled: String?, installed: String, video: String,
+                       codesign: String = "/usr/bin/codesign") throws {
+        let source: String
+        if let bundled, needsInstall(bundled: bundled, installed: installed) {
+            source = bundled
+        } else if FileManager.default.fileExists(atPath: installed) {
+            source = installed
+        } else {
+            throw UpdateError.bundledSaverMissing
+        }
+        try install(bundled: source, to: installed) { staging in
+            try setVideo(video, in: staging)
+            try sign(staging, with: codesign)
+        }
+    }
+
+    private static func setVideo(_ video: String, in saver: String) throws {
+        let fm = FileManager.default
+        let resources = saver + "/Contents/Resources"
+        try fm.createDirectory(atPath: resources, withIntermediateDirectories: true)
+        for name in ["video.mp4", "video.mov"] {
+            try? fm.removeItem(atPath: resources + "/" + name)
+        }
+        try fm.copyItem(atPath: video, toPath: resources + "/video." + (video as NSString).pathExtension)
+    }
+
+    private static func sign(_ saver: String, with codesign: String) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: codesign)
+        process.arguments = ["--force", "--deep", "--sign", "-", saver]
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw UpdateError.signingFailed(process.terminationStatus)
+        }
+    }
+
+    enum UpdateError: LocalizedError {
+        case bundledSaverMissing
+        case signingFailed(Int32)
+
+        var errorDescription: String? {
+            switch self {
+            case .bundledSaverMissing:
+                return "LiveLockscreen.saver was not found in the app bundle. Rebuild the app."
+            case .signingFailed(let status):
+                return "codesign exited with code \(status)."
+            }
+        }
+    }
+
+    /// Copies beside the destination, lets `prepare` finish the copy, then
+    /// swaps atomically: at every moment either the old or the new saver is
+    /// installed. (Plain rename can't replace a non-empty directory.)
+    static func install(bundled: String, to destination: String,
+                        prepare: (_ staging: String) throws -> Void = { _ in }) throws {
         let fm = FileManager.default
         let stagingPrefix = destination + ".livewallpaper-"
         removeLeftovers(prefix: stagingPrefix)
@@ -25,6 +81,7 @@ enum SaverInstaller {
         // After a swap this is the old bundle
         defer { try? fm.removeItem(atPath: staging) }
         try fm.copyItem(atPath: bundled, toPath: staging)
+        try prepare(staging)
         let flags = fm.fileExists(atPath: destination) ? RENAME_SWAP : RENAME_EXCL
         guard renamex_np(staging, destination, UInt32(flags)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)

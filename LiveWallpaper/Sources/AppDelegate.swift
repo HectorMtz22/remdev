@@ -47,6 +47,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingAerialReapply: DispatchWorkItem?
     /// Serial: overlapping wake/unlock signals must not write the same file.
     private let aerialQueue = DispatchQueue(label: "com.livewallpaper.aerial", qos: .utility)
+    /// Serial: a launch upgrade and a newly picked video must not overlap.
+    private let saverQueue = DispatchQueue(label: "com.livewallpaper.saver", qos: .userInitiated)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         defaults.register(defaults: [idleTimeoutKey: 5])
@@ -563,61 +565,30 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Installs our saver with `videoURL` and selects it as the screen saver.
-    /// A launch upgrade only refreshes the installed copy: the user didn't ask
-    /// for anything, so it must neither override a saver they have since
-    /// picked nor block startup with a modal alert.
+    /// A launch upgrade only refreshes the installed copy and its video: the
+    /// user didn't ask for anything, so it must neither override a saver they
+    /// have since picked nor block startup with a modal alert.
     private func updateScreensaver(videoURL: URL, isLaunchUpgrade: Bool = false) {
-        func report(title: String, message: String) {
-            if isLaunchUpgrade {
-                NSLog("Screen saver upgrade: \(title): \(message)")
-            } else {
-                showAlert(title: title, message: message)
-            }
-        }
-
-        let fm = FileManager.default
+        let bundledSaver = Self.bundledSaverPath
         let saverDest = Self.installedSaverPath
-        let resourcesPath = saverDest + "/Contents/Resources"
 
-        if !fm.fileExists(atPath: saverDest) || saverNeedsUpgrade() {
-            guard let bundledSaver = Self.bundledSaverPath else {
-                report(
-                    title: "Screen Saver Not Available",
-                    message: "LiveLockscreen.saver was not found in the app bundle. Rebuild the app."
-                )
-                return
-            }
+        saverQueue.async { [weak self] in
             do {
-                try SaverInstaller.install(bundled: bundledSaver, to: saverDest)
+                try SaverInstaller.update(
+                    bundled: bundledSaver, installed: saverDest, video: videoURL.path)
             } catch {
-                report(
-                    title: "Installation Failed",
-                    message: "Could not install screen saver: \(error.localizedDescription)"
-                )
+                if isLaunchUpgrade {
+                    NSLog("Screen saver upgrade failed: \(error)")
+                } else {
+                    DispatchQueue.main.async {
+                        self?.showAlert(
+                            title: "Screen Saver Not Updated",
+                            message: error.localizedDescription
+                        )
+                    }
+                }
                 return
             }
-        }
-
-        try? fm.removeItem(atPath: resourcesPath + "/video.mp4")
-        try? fm.removeItem(atPath: resourcesPath + "/video.mov")
-
-        let dest = resourcesPath + "/video.\(videoURL.pathExtension)"
-        do {
-            try fm.copyItem(at: videoURL, to: URL(fileURLWithPath: dest))
-        } catch {
-            report(
-                title: "Video Copy Failed",
-                message: error.localizedDescription
-            )
-            return
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            let signProcess = Process()
-            signProcess.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-            signProcess.arguments = ["--force", "--deep", "--sign", "-", saverDest]
-            try? signProcess.run()
-            signProcess.waitUntilExit()
 
             guard !isLaunchUpgrade else { return }
 

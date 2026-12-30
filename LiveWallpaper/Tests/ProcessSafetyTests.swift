@@ -52,6 +52,7 @@ final class ProcessSafetyTests: XCTestCase {
 
     // MARK: - AerialSync
 
+    @discardableResult
     private func write(_ text: String, _ name: String) -> String {
         let path = dir.appendingPathComponent(name).path
         try! text.write(toFile: path, atomically: true, encoding: .utf8)
@@ -150,6 +151,84 @@ final class ProcessSafetyTests: XCTestCase {
         try! SaverInstaller.install(bundled: bundled, to: destination)
         XCTAssertFalse(SaverInstaller.needsInstall(bundled: bundled, installed: destination))
         XCTAssertEqual(stagingLeftovers(), [])
+    }
+
+    /// A saver codesign accepts, playing a video with the given content.
+    private func makePlayableSaver(_ name: String, version: String, video: String? = nil) -> String {
+        let saver = makeSaver(name, version: version)
+        let fm = FileManager.default
+        try! fm.createDirectory(atPath: saver + "/Contents/MacOS", withIntermediateDirectories: true)
+        try! fm.createDirectory(atPath: saver + "/Contents/Resources", withIntermediateDirectories: true)
+        try! fm.copyItem(atPath: "/usr/bin/true", toPath: saver + "/Contents/MacOS/main")
+        let plist = try! PropertyListSerialization.data(fromPropertyList: [
+            "CFBundleVersion": version, "CFBundleExecutable": "main",
+            "CFBundleIdentifier": "test.saver", "CFBundlePackageType": "BNDL"
+        ], format: .xml, options: 0)
+        try! plist.write(to: URL(fileURLWithPath: saver + "/Contents/Info.plist"))
+        if let video { write(video, name + "/Contents/Resources/video.mp4") }
+        return saver
+    }
+
+    private func video(in saver: String, _ name: String = "video.mp4") -> String? {
+        try? String(contentsOfFile: saver + "/Contents/Resources/" + name, encoding: .utf8)
+    }
+
+    private func updateFails(bundled: String?, installed: String, video: String,
+                             codesign: String = "/usr/bin/codesign") -> Bool {
+        do {
+            try SaverInstaller.update(bundled: bundled, installed: installed,
+                                      video: video, codesign: codesign)
+            return false
+        } catch { return true }
+    }
+
+    func testSaverUpdateWithUncopyableVideoKeepsTheWorkingSaver() {
+        let bundled = makePlayableSaver("bundled.saver", version: "2")
+        let installed = makePlayableSaver("installed.saver", version: "1", video: "old")
+        XCTAssertTrue(updateFails(bundled: bundled, installed: installed, video: dir.path + "/gone.mp4"))
+        XCTAssertEqual(video(in: installed), "old")
+        // Still outdated, so the next launch tries again
+        XCTAssertTrue(SaverInstaller.needsInstall(bundled: bundled, installed: installed))
+        XCTAssertEqual(stagingLeftovers(), [])
+    }
+
+    func testSaverUpdateThatCannotBeSignedKeepsTheWorkingSaver() {
+        let bundled = makePlayableSaver("bundled.saver", version: "2")
+        let installed = makePlayableSaver("installed.saver", version: "1", video: "old")
+        XCTAssertTrue(updateFails(bundled: bundled, installed: installed,
+                                  video: write("new", "new.mp4"), codesign: "/usr/bin/false"))
+        XCTAssertEqual(video(in: installed), "old")
+        XCTAssertTrue(SaverInstaller.needsInstall(bundled: bundled, installed: installed))
+    }
+
+    func testSaverUpdateInstallsNewVersionWithNewVideoAndValidSignature() {
+        let bundled = makePlayableSaver("bundled.saver", version: "2")
+        let installed = makePlayableSaver("installed.saver", version: "1", video: "old")
+        try! SaverInstaller.update(bundled: bundled, installed: installed, video: write("new", "new.mov"))
+        XCTAssertFalse(SaverInstaller.needsInstall(bundled: bundled, installed: installed))
+        XCTAssertEqual(video(in: installed, "video.mov"), "new")
+        XCTAssertNil(video(in: installed))
+        let verify = Process()
+        verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        verify.arguments = ["--verify", installed]
+        try! verify.run()
+        verify.waitUntilExit()
+        XCTAssertEqual(verify.terminationStatus, 0)
+    }
+
+    func testChangingTheVideoDoesNotDowngradeANewerSaver() {
+        let bundled = makePlayableSaver("bundled.saver", version: "2")
+        let installed = makePlayableSaver("installed.saver", version: "3", video: "old")
+        try! SaverInstaller.update(bundled: bundled, installed: installed, video: write("new", "new.mov"))
+        XCTAssertTrue(SaverInstaller.needsInstall(bundled: installed, installed: bundled))
+        XCTAssertEqual(video(in: installed, "video.mov"), "new")
+        XCTAssertNil(video(in: installed))
+    }
+
+    func testSaverUpdateWithoutAnySaverReportsAnError() {
+        XCTAssertTrue(updateFails(bundled: nil, installed: dir.path + "/none.saver",
+                                  video: write("new", "new.mp4")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path + "/none.saver"))
     }
 
     // MARK: - ParentBoundProcess
