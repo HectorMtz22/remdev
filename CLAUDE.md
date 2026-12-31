@@ -41,8 +41,8 @@ bash LiveWallpaper/build.sh            # build
 open LiveWallpaper/build/LiveWallpaper.app   # run
 
 # LiveLockscreen
-bash LiveLockscreen/build.sh           # build the .saver bundle
-bash LiveLockscreen/install.sh         # install into ~/Library/Screen Savers
+bash LiveLockscreen/build.sh               # build the .saver bundle
+bash LiveLockscreen/install.sh video.mp4   # build, embed the video, install into ~/Library/Screen Savers
 ```
 
 The tests cover the source files listed in `LiveWallpaper/Package.swift`; add new
