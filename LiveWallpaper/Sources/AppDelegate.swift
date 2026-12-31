@@ -42,6 +42,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var idleMonitor: IdleMonitor!
     private var lastWakeHandled: Date?
     private var screenOffRecheck: DispatchWorkItem?
+    private var screenOffRechecksLeft = 0
+    private static let maxScreenOffRechecks = 10
+    private var pendingAerialReapply: DispatchWorkItem?
+    /// Serial: overlapping wake/unlock signals must not write the same file.
+    private let aerialQueue = DispatchQueue(label: "com.livewallpaper.aerial", qos: .utility)
+    /// Serial: a launch upgrade and a newly picked video must not overlap.
+    private let saverQueue = DispatchQueue(label: "com.livewallpaper.saver", qos: .userInitiated)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         defaults.register(defaults: [idleTimeoutKey: 5])
@@ -82,7 +89,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Restore last video
         if let path = defaults.string(forKey: videoPathKey),
            FileManager.default.fileExists(atPath: path) {
-            setVideo(url: URL(fileURLWithPath: path))
+            let url = URL(fileURLWithPath: path)
+            setVideo(url: url)
+            if defaults.bool(forKey: screensaverKey), saverNeedsUpgrade() {
+                updateScreensaver(videoURL: url, isLaunchUpgrade: true)
+            }
         }
 
         // Watch for display changes
@@ -538,50 +549,48 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Screen Saver Integration
 
-    private func updateScreensaver(videoURL: URL) {
-        let fm = FileManager.default
-        let saverDest = NSHomeDirectory() + "/Library/Screen Savers/LiveLockscreen.saver"
-        let resourcesPath = saverDest + "/Contents/Resources"
+    private static let installedSaverPath = NSHomeDirectory()
+        + "/Library/Screen Savers/LiveLockscreen.saver"
 
-        if !fm.fileExists(atPath: saverDest) {
-            guard let bundledSaver = Bundle.main.path(forResource: "LiveLockscreen", ofType: "saver") else {
-                showAlert(
-                    title: "Screen Saver Not Available",
-                    message: "LiveLockscreen.saver was not found in the app bundle. Rebuild the app."
-                )
-                return
-            }
+    private static var bundledSaverPath: String? {
+        Bundle.main.path(forResource: "LiveLockscreen", ofType: "saver")
+    }
+
+    /// An older copy of our saver is installed than the one we ship.
+    private func saverNeedsUpgrade() -> Bool {
+        guard FileManager.default.fileExists(atPath: Self.installedSaverPath),
+              let bundled = Self.bundledSaverPath
+        else { return false }
+        return SaverInstaller.needsInstall(bundled: bundled, installed: Self.installedSaverPath)
+    }
+
+    /// Installs our saver with `videoURL` and selects it as the screen saver.
+    /// A launch upgrade only refreshes the installed copy and its video: the
+    /// user didn't ask for anything, so it must neither override a saver they
+    /// have since picked nor block startup with a modal alert.
+    private func updateScreensaver(videoURL: URL, isLaunchUpgrade: Bool = false) {
+        let bundledSaver = Self.bundledSaverPath
+        let saverDest = Self.installedSaverPath
+
+        saverQueue.async { [weak self] in
             do {
-                try fm.copyItem(atPath: bundledSaver, toPath: saverDest)
+                try SaverInstaller.update(
+                    bundled: bundledSaver, installed: saverDest, video: videoURL.path)
             } catch {
-                showAlert(
-                    title: "Installation Failed",
-                    message: "Could not install screen saver: \(error.localizedDescription)"
-                )
+                if isLaunchUpgrade {
+                    NSLog("Screen saver upgrade failed: \(error)")
+                } else {
+                    DispatchQueue.main.async {
+                        self?.showAlert(
+                            title: "Screen Saver Not Updated",
+                            message: error.localizedDescription
+                        )
+                    }
+                }
                 return
             }
-        }
 
-        try? fm.removeItem(atPath: resourcesPath + "/video.mp4")
-        try? fm.removeItem(atPath: resourcesPath + "/video.mov")
-
-        let dest = resourcesPath + "/video.\(videoURL.pathExtension)"
-        do {
-            try fm.copyItem(at: videoURL, to: URL(fileURLWithPath: dest))
-        } catch {
-            showAlert(
-                title: "Video Copy Failed",
-                message: error.localizedDescription
-            )
-            return
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            let signProcess = Process()
-            signProcess.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-            signProcess.arguments = ["--force", "--deep", "--sign", "-", saverDest]
-            try? signProcess.run()
-            signProcess.waitUntilExit()
+            guard !isLaunchUpgrade else { return }
 
             let setProcess = Process()
             setProcess.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
@@ -680,12 +689,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             isConvertingLockscreen = true
             lockscreenItem.title = "Lock Screen: Converting..."
 
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, aerialQueue] in
                 let tmpFile = NSTemporaryDirectory() + "aerial-\(UUID().uuidString).mov"
 
-                let ffmpeg = Process()
-                ffmpeg.executableURL = URL(fileURLWithPath: ffmpegPath)
-                ffmpeg.arguments = [
+                // Dies with the app, so a crash can't leave an encode running
+                let ffmpeg = ParentBoundProcess(executable: ffmpegPath, arguments: [
                     "-y", "-i", inputPath,
                     "-c:v", "hevc_videotoolbox", "-profile:v", "main10",
                     "-b:v", "12000k", "-maxrate", "16000k", "-bufsize", "24000k",
@@ -695,17 +703,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
                     "-an",
                     tmpFile
-                ]
-                ffmpeg.standardOutput = FileHandle.nullDevice
-                ffmpeg.standardError = FileHandle.nullDevice
+                ])
 
                 do {
                     try ffmpeg.run()
-                    ffmpeg.waitUntilExit()
+                    let status = ffmpeg.waitForExit()
 
-                    guard ffmpeg.terminationStatus == 0 else {
+                    guard status == 0 else {
                         throw NSError(domain: "LiveWallpaper", code: 1,
-                                      userInfo: [NSLocalizedDescriptionKey: "ffmpeg exited with code \(ffmpeg.terminationStatus)"])
+                                      userInfo: [NSLocalizedDescriptionKey: "ffmpeg exited with code \(status)"])
                     }
 
                     let cacheDir = NSHomeDirectory()
@@ -713,11 +719,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     try FileManager.default.createDirectory(
                         atPath: cacheDir, withIntermediateDirectories: true)
                     let cachePath = cacheDir + "/lockscreen-aerial.mov"
-                    try? FileManager.default.removeItem(atPath: cachePath)
-                    try FileManager.default.moveItem(atPath: tmpFile, toPath: cachePath)
-
-                    try? FileManager.default.removeItem(atPath: targetFile)
-                    try FileManager.default.copyItem(atPath: cachePath, toPath: targetFile)
+                    // Same queue as the wake/unlock re-apply, which writes these files too
+                    try aerialQueue.sync {
+                        try AerialSync.install(source: tmpFile, target: cachePath)
+                        try AerialSync.install(source: cachePath, target: targetFile)
+                    }
+                    try? FileManager.default.removeItem(atPath: tmpFile)
                     Self.restartWallpaperAgent()
 
                     DispatchQueue.main.async {
@@ -744,15 +751,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 + "/Library/Application Support/LiveWallpaper"
             let cachePath = cacheDir + "/lockscreen-aerial.mov"
 
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            aerialQueue.async { [weak self] in
                 do {
                     try FileManager.default.createDirectory(
                         atPath: cacheDir, withIntermediateDirectories: true)
-                    try? FileManager.default.removeItem(atPath: cachePath)
-                    try FileManager.default.copyItem(atPath: inputPath, toPath: cachePath)
-
-                    try? FileManager.default.removeItem(atPath: targetFile)
-                    try FileManager.default.copyItem(atPath: cachePath, toPath: targetFile)
+                    try AerialSync.install(source: inputPath, target: cachePath)
+                    try AerialSync.install(source: cachePath, target: targetFile)
 
                     Self.restartWallpaperAgent()
 
@@ -780,18 +784,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         killall.waitUntilExit()
     }
 
-    /// Re-copy the cached converted aerial over the target (fast, no ffmpeg)
+    /// Re-copy the cached converted aerial over the target (fast, no ffmpeg).
+    /// Wake and unlock each fire several signals: only the last one within
+    /// the delay runs, and AerialSync skips it if the video is still in place.
+    /// The delay also lets WallpaperAgent finish restoring the original.
     private func reapplyAerialLockscreen() {
+        pendingAerialReapply?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.performAerialReapply() }
+        pendingAerialReapply = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+    }
+
+    private func performAerialReapply() {
         guard defaults.bool(forKey: lockscreenKey),
               let cache = cachedAerialPath,
               let target = activeAerialTarget,
               FileManager.default.fileExists(atPath: cache)
         else { return }
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            try? FileManager.default.removeItem(atPath: target)
-            try? FileManager.default.copyItem(atPath: cache, toPath: target)
-            Self.restartWallpaperAgent()
+        aerialQueue.async {
+            if AerialSync.sync(cache: cache, target: target) {
+                Self.restartWallpaperAgent()
+            }
         }
     }
 
@@ -816,6 +830,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func screensDidChange() {
         guard let url = currentVideoURL else { return }
+        // Closing the lid also changes the topology. Rebuilding now would
+        // decode through sleep; the wake path reconciles displays instead.
+        guard !coordinator.activeReasons.contains(.sleep) else { return }
 
         // A topology change (display connected/disconnected/resolution
         // change) — but display sleep/wake alone is not a topology change,
@@ -856,13 +873,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// clearing, and engine rebuild. Both signals fire on a normal wake, so
     /// back-to-back calls within a short window are treated as one event.
     private func handleSystemWake() {
-        if let last = lastWakeHandled, Date().timeIntervalSince(last) < 1.0 {
+        // …unless we went back to sleep in between: that wake is a new event.
+        if let last = lastWakeHandled, Date().timeIntervalSince(last) < 1.0,
+           !coordinator.activeReasons.contains(.sleep) {
             return
         }
         lastWakeHandled = Date()
 
         reapplyAerialLockscreen()
 
+        let engineBeforeWake = engines.values.first
         coordinator.clearReason(.sleep)
 
         guard let url = currentVideoURL else { return }
@@ -875,8 +895,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             setVideo(url: url)
         } else {
             // Windows still exist (lock without sleep) — restart engine
-            // if the player stalled while the display was off
+            // if the player stalled while the display was off. An engine
+            // built during this wake hasn't started yet; that isn't a stall.
             if let engine = engines.values.first,
+               engine === engineBeforeWake,
                engine.player.timeControlStatus != .playing,
                coordinator.decision == .play {
                 setVideo(url: url)
@@ -896,7 +918,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         for (displayID, window) in windows where window.screen?.isActive != true {
             window.close()
             windows.removeValue(forKey: displayID)
-            engines.removeValue(forKey: displayID)
+            // Displays share one engine: stop it when its last display goes
+            if let engine = engines.removeValue(forKey: displayID),
+               !engines.values.contains(where: { $0 === engine }) {
+                engine.tearDown()
+            }
         }
 
         if windows.isEmpty {
@@ -907,8 +933,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 tearDown()
                 coordinator.setReason(.screenOff)
                 // A wake can be read while a display still reports inactive —
-                // schedule one re-check so recovery doesn't depend on a
+                // re-check for a while so recovery doesn't depend on a
                 // topology notification that may never fire.
+                screenOffRechecksLeft = Self.maxScreenOffRechecks
                 scheduleScreenOffRecheck()
             } else if currentVideoURL != nil {
                 // Displays are active but we hold no windows (full teardown
@@ -934,27 +961,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// CGDisplayIsActive can lag the actual wake on the main run loop; a wake
     /// read as "still inactive" would strand the app in the `.screenOff`
     /// teardown state with no topology notification guaranteed to follow.
-    /// Schedule one re-check (deduplicated) so recovery doesn't depend on it.
+    /// Re-check once a second, a bounded number of times (deduplicated).
     private func scheduleScreenOffRecheck() {
         screenOffRecheck?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.screenOffRecheck = nil
-            guard self.windows.isEmpty,
-                  NSScreen.screens.contains(where: { $0.isActive }),
-                  self.currentVideoURL != nil else { return }
-            self.reconcileDisplayActivity()
+            guard self.windows.isEmpty, self.currentVideoURL != nil,
+                  !self.coordinator.activeReasons.contains(.sleep) else { return }
+            if NSScreen.screens.contains(where: { $0.isActive }) {
+                self.reconcileDisplayActivity()
+            } else if self.screenOffRechecksLeft > 0 {
+                self.screenOffRechecksLeft -= 1
+                self.scheduleScreenOffRecheck()
+            }
         }
         screenOffRecheck = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
     }
 
     @objc private func screenDidUnlock() {
-        // Delay to let WallpaperAgent finish restoring the original aerial,
-        // then overwrite it again with our cached version
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            self?.reapplyAerialLockscreen()
-        }
+        reapplyAerialLockscreen()
     }
 
     @objc private func quit() {
@@ -990,16 +1017,18 @@ extension AppDelegate: PlaybackCoordinatorDelegate {
                 isCurrentItemFailed: engine?.player.currentItem?.status == .failed,
                 hasVideoURL: currentVideoURL != nil
             ) {
-            case .play:
-                engine!.player.play()
-            case .waitForItem, .noAction:
+            case .play, .waitForItem:
+                // Without an item yet this records the intent; playback
+                // starts when the item attaches
+                engine!.play()
+            case .noAction:
                 break
             case .rebuild:
                 setVideo(url: currentVideoURL!)
                 return
             }
         case .pause:
-            engines.values.first?.player.pause()
+            engines.values.first?.pause()
         case .teardown:
             tearDown()
         }

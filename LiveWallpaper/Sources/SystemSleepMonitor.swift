@@ -17,6 +17,7 @@ protocol SystemSleepMonitorDelegate: AnyObject {
 // The IOMessage.h macros (iokit_common_msg arithmetic) don't import into Swift,
 // so reproduce the values: sys_iokit | sub_iokit_common | message
 // = (0x38 << 26) | 0 | message.
+private let kCanSystemSleepMessage: natural_t = 0xE0000270      // kIOMessageCanSystemSleep
 private let kSystemWillSleepMessage: natural_t = 0xE0000280     // kIOMessageSystemWillSleep
 private let kSystemHasPoweredOnMessage: natural_t = 0xE0000300 // kIOMessageSystemHasPoweredOn
 
@@ -38,7 +39,8 @@ class SystemSleepMonitor {
             return
         }
         rootPort = newRootPort
-        runLoopSource = IONotificationPortGetRunLoopSource(notificationPort).takeRetainedValue()
+        // Get rule: the port owns the source (IOKitLib.h: do not release it).
+        runLoopSource = IONotificationPortGetRunLoopSource(notificationPort).takeUnretainedValue()
         CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .defaultMode)
     }
 
@@ -68,6 +70,10 @@ class SystemSleepMonitor {
 
     private func handleMessage(_ messageType: natural_t, messageArgument: natural_t) {
         switch messageType {
+        case kCanSystemSleepMessage:
+            // Idle sleep query: must be acknowledged, or the system waits
+            // up to 30s for us before it can sleep (IOPMLib.h).
+            IOAllowPowerChange(rootPort, Int(messageArgument))
         case kSystemWillSleepMessage:
             delegate?.systemSleepMonitorDidSleep()
             // Acknowledge immediately so the system doesn't wait ~30s before
@@ -77,7 +83,7 @@ class SystemSleepMonitor {
         case kSystemHasPoweredOnMessage:
             delegate?.systemSleepMonitorDidWake()
         default:
-            // kIOMessageCanSystemSleep etc. — no veto, no acknowledgement needed
+            // WillNotSleep / WillPowerOn — must not be acknowledged
             break
         }
     }

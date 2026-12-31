@@ -12,7 +12,25 @@ class LiveLockscreenView: ScreenSaverView {
         super.init(frame: frame, isPreview: isPreview)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
-        animationTimeInterval = 1.0 / 30.0
+        // AVPlayer drives rendering; don't wake up 30x/s for an empty callback
+        animationTimeInterval = 60
+
+        // Since macOS 14 the legacyScreenSaver host often never calls
+        // stopAnimation() on dismissal and keeps the view alive, so every
+        // activation left another player decoding in the background.
+        // Not conditional on isPreview: hosts have misreported it.
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(screenSaverWillStop),
+            name: NSNotification.Name("com.apple.screensaver.willstop"),
+            object: nil,
+            suspensionBehavior: .deliverImmediately
+        )
+    }
+
+    deinit {
+        DistributedNotificationCenter.default().removeObserver(self)
+        stopPlayback()
     }
 
     @available(*, unavailable)
@@ -55,9 +73,17 @@ class LiveLockscreenView: ScreenSaverView {
 
     override func stopAnimation() {
         super.stopAnimation()
+        stopPlayback()
+    }
 
-        player?.pause()
+    @objc private func screenSaverWillStop() {
+        stopPlayback()
+    }
+
+    private func stopPlayback() {
         looper?.disableLooping()
+        player?.pause()
+        player?.removeAllItems()
         looper = nil
         playerLayer?.removeFromSuperlayer()
         playerLayer = nil
